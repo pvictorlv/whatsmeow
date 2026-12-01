@@ -17,6 +17,7 @@ import (
 	"io"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -881,18 +882,27 @@ func (cli *Client) handlePlaceholderResendResponse(msg *waE2E.PeerDataOperationR
 	parts := msg.GetPeerDataOperationResult()
 	cli.Log.Debugf("Handling response to placeholder resend request %s with %d items", reqID, len(parts))
 	ok = true
+	// The request may carry the same message under two keys (LID and phone
+	// number), so the same message can come back twice.
+	dispatched := make(map[types.MessageID]struct{}, len(parts))
+	var missing []string
 	for i, part := range parts {
 		var webMsg waWeb.WebMessageInfo
 		if resp := part.GetPlaceholderMessageResendResponse(); resp == nil {
-			cli.Log.Warnf("Missing response in item #%d of response to %s", i+1, reqID)
+			missing = append(missing, fmt.Sprintf("#%d=%s", i+1, part.GetMediaUploadResult().String()))
 		} else if err := proto.Unmarshal(resp.GetWebMessageInfoBytes(), &webMsg); err != nil {
 			cli.Log.Warnf("Failed to unmarshal protobuf web message in item #%d of response to %s: %v", i+1, reqID, err)
 		} else if msgEvt, err := cli.ParseWebMessage(types.EmptyJID, &webMsg); err != nil {
 			cli.Log.Warnf("Failed to parse web message info in item #%d of response to %s: %v", i+1, reqID, err)
-		} else {
+		} else if _, seen := dispatched[msgEvt.Info.ID]; !seen {
+			dispatched[msgEvt.Info.ID] = struct{}{}
 			msgEvt.UnavailableRequestID = reqID
+			cli.Log.Infof("Phone resent message %s (request %s, item #%d)", msgEvt.Info.ID, reqID, i+1)
 			ok = !cli.dispatchEvent(msgEvt) && ok
 		}
+	}
+	if len(missing) > 0 && len(dispatched) == 0 {
+		cli.Log.Warnf("Missing response in response to %s (%d items, results %s)", reqID, len(parts), strings.Join(missing, " "))
 	}
 	return
 }

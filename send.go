@@ -565,14 +565,22 @@ func (cli *Client) BuildReaction(chat, sender types.JID, id types.MessageID, rea
 // The full response will come as a ProtocolMessage with type `PEER_DATA_OPERATION_REQUEST_RESPONSE_MESSAGE`.
 // The response events will also be dispatched as normal *events.Message's with UnavailableRequestID set to the request message ID.
 func (cli *Client) BuildUnavailableMessageRequest(chat, sender types.JID, id string) *waE2E.Message {
+	return buildPlaceholderResendRequest(cli.BuildMessageKey(chat, sender, id))
+}
+
+// buildPlaceholderResendRequest asks the phone for every given key in one
+// request; the response has one item per key, in the same order.
+func buildPlaceholderResendRequest(keys ...*waCommon.MessageKey) *waE2E.Message {
+	requests := make([]*waE2E.PeerDataOperationRequestMessage_PlaceholderMessageResendRequest, len(keys))
+	for i, key := range keys {
+		requests[i] = &waE2E.PeerDataOperationRequestMessage_PlaceholderMessageResendRequest{MessageKey: key}
+	}
 	return &waE2E.Message{
 		ProtocolMessage: &waE2E.ProtocolMessage{
 			Type: waE2E.ProtocolMessage_PEER_DATA_OPERATION_REQUEST_MESSAGE.Enum(),
 			PeerDataOperationRequestMessage: &waE2E.PeerDataOperationRequestMessage{
-				PeerDataOperationRequestType: waE2E.PeerDataOperationRequestType_PLACEHOLDER_MESSAGE_RESEND.Enum(),
-				PlaceholderMessageResendRequest: []*waE2E.PeerDataOperationRequestMessage_PlaceholderMessageResendRequest{{
-					MessageKey: cli.BuildMessageKey(chat, sender, id),
-				}},
+				PeerDataOperationRequestType:    waE2E.PeerDataOperationRequestType_PLACEHOLDER_MESSAGE_RESEND.Enum(),
+				PlaceholderMessageResendRequest: requests,
 			},
 		},
 	}

@@ -499,12 +499,41 @@ func (cli *Client) immediateRequestMessageFromPhone(ctx context.Context, info *t
 	if !cli.AutomaticMessageRerequestFromPhone || cli.MessengerConfig != nil {
 		return
 	}
-	_, err := cli.SendPeerMessage(ctx, cli.BuildUnavailableMessageRequest(info.Chat, info.Sender, info.ID))
+	keys := []*waCommon.MessageKey{cli.BuildMessageKey(info.Chat, info.Sender, info.ID)}
+	if altChat, altSender := alternateAddressing(info); !altChat.IsEmpty() {
+		keys = append(keys, cli.BuildMessageKey(altChat, altSender, info.ID))
+	}
+	resp, err := cli.SendPeerMessage(ctx, buildPlaceholderResendRequest(keys...))
 	if err != nil {
 		cli.Log.Warnf("Failed to send request for unavailable message %s to phone: %v", info.ID, err)
 	} else {
-		cli.Log.Debugf("Requested message %s from phone", info.ID)
+		// Info, not Debug: the response only carries the request ID, so this
+		// line is the only way to tell which message a failed response was for.
+		cli.Log.Infof("Requested message %s from phone (request %s, %d keys)", info.ID, resp.ID, len(keys))
 	}
+}
+
+// alternateAddressing returns the chat and sender of the message under the
+// other addressing mode (phone number instead of LID, or the reverse). The
+// phone may store the chat under either one; a placeholder resend request whose
+// key uses the other address comes back empty, so both keys are sent.
+func alternateAddressing(info *types.MessageInfo) (chat, sender types.JID) {
+	if info.IsGroup {
+		if info.SenderAlt.IsEmpty() {
+			return
+		}
+		return info.Chat, info.SenderAlt
+	}
+	if info.IsFromMe {
+		if info.RecipientAlt.IsEmpty() {
+			return
+		}
+		return info.RecipientAlt.ToNonAD(), info.Sender
+	}
+	if info.SenderAlt.IsEmpty() {
+		return
+	}
+	return info.SenderAlt.ToNonAD(), info.SenderAlt
 }
 
 func (cli *Client) clearDelayedMessageRequests() {
