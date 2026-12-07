@@ -279,9 +279,62 @@ func (cli *Client) rawUpload(ctx context.Context, dataToUpload io.Reader, upload
 		RawQuery: q.Encode(),
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL.String(), dataToUpload)
+	attempts := cli.uploadAttemptClients(dataToUpload)
+	for i, httpClient := range attempts {
+		if i > 0 {
+			if _, err = dataToUpload.(io.Seeker).Seek(0, io.SeekStart); err != nil {
+				return fmt.Errorf("failed to rewind upload data for retry: %w", err)
+			}
+		}
+		var retryable bool
+		retryable, err = cli.doRawUpload(ctx, httpClient, uploadURL.String(), dataToUpload, uploadSize, resp)
+		if err == nil || !retryable || ctx.Err() != nil || i == len(attempts)-1 {
+			break
+		}
+		next := "through the same client"
+		if attempts[i+1] != httpClient {
+			next = "through the fallback client"
+		}
+		// The upload URL carries the media auth token in its query, so log the cause without it.
+		logErr := err
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			logErr = urlErr.Err
+		}
+		cli.Log.Warnf("Media upload attempt %d/%d to %s failed (%v), retrying %s", i+1, len(attempts), host, logErr, next)
+	}
+	return err
+}
+
+// uploadAttemptsPerClient is how many times an upload is tried through the media HTTP client before
+// giving up or moving on to the fallback client. Proxies tend to drop large uploads intermittently
+// ("unexpected EOF"), so a second try through the same client usually goes through.
+const uploadAttemptsPerClient = 2
+
+// uploadAttemptClients lists the HTTP client to use on each upload attempt. Retrying needs to rewind the
+// data, so non-seekable readers get a single attempt.
+func (cli *Client) uploadAttemptClients(dataToUpload io.Reader) []*http.Client {
+	if _, ok := dataToUpload.(io.Seeker); !ok {
+		return []*http.Client{cli.mediaHTTP}
+	}
+	attempts := make([]*http.Client, 0, uploadAttemptsPerClient+1)
+	for range uploadAttemptsPerClient {
+		attempts = append(attempts, cli.mediaHTTP)
+	}
+	if cli.mediaUploadFallbackHTTP != nil {
+		attempts = append(attempts, cli.mediaUploadFallbackHTTP)
+	}
+	return attempts
+}
+
+// doRawUpload performs a single upload request. retryable reports whether the failure was in transport
+// or on the server side (5xx), where trying again can succeed.
+func (cli *Client) doRawUpload(ctx context.Context, httpClient *http.Client, uploadURL string, dataToUpload io.Reader, uploadSize uint64, resp *UploadResponse) (retryable bool, err error) {
+	// The transport closes the request body once it's done with it. Upload readers may be temporary files
+	// that are rewound for a retry, so the body must not be closed here.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, io.NopCloser(dataToUpload))
 	if err != nil {
-		return fmt.Errorf("failed to prepare request: %w", err)
+		return false, fmt.Errorf("failed to prepare request: %w", err)
 	}
 
 	req.ContentLength = int64(uploadSize)
@@ -291,18 +344,20 @@ func (cli *Client) rawUpload(ctx context.Context, dataToUpload io.Reader, upload
 		req.Header.Set("User-Agent", userAgent)
 	}
 
-	httpResp, err := cli.mediaHTTP.Do(req)
+	httpResp, err := httpClient.Do(req)
 	if err != nil {
-		err = fmt.Errorf("failed to execute request: %w", err)
-	} else if httpResp.StatusCode != http.StatusOK {
-		err = fmt.Errorf("upload failed with status code %d", httpResp.StatusCode)
-	} else if err = json.NewDecoder(httpResp.Body).Decode(&resp); err != nil {
-		err = fmt.Errorf("failed to parse upload response: %w", err)
+		return true, fmt.Errorf("failed to execute request: %w", err)
 	}
-	if httpResp != nil {
+	defer func() {
 		_ = httpResp.Body.Close()
+	}()
+	if httpResp.StatusCode != http.StatusOK {
+		return httpResp.StatusCode >= http.StatusInternalServerError, fmt.Errorf("upload failed with status code %d", httpResp.StatusCode)
 	}
-	return err
+	if err = json.NewDecoder(httpResp.Body).Decode(resp); err != nil {
+		return false, fmt.Errorf("failed to parse upload response: %w", err)
+	}
+	return false, nil
 }
 
 // DeleteMedia deletes the media at the given direct path from WhatsApp servers.

@@ -210,6 +210,9 @@ type Client struct {
 	websocketHTTP *http.Client
 	preLoginHTTP  *http.Client
 
+	// mediaUploadFallbackHTTP, when set, gets one last upload attempt after mediaHTTP fails.
+	mediaUploadFallbackHTTP *http.Client
+
 	// This field changes the client to act like a Messenger client instead of a WhatsApp one.
 	//
 	// Note that you cannot use a Messenger account just by setting this field, you must use a
@@ -439,6 +442,13 @@ func (cli *Client) setTransport(transport *http.Transport, opt SetProxyOptions) 
 // This will overwrite any set proxy calls.
 func (cli *Client) SetMediaHTTPClient(h *http.Client) {
 	cli.mediaHTTP = h
+}
+
+// SetMediaUploadFallbackHTTPClient sets an HTTP client for the last media upload attempt, used after the
+// regular media client fails. The typical use is a direct (proxy-less) client for when the media proxy
+// drops uploads. Pass nil to disable the fallback.
+func (cli *Client) SetMediaUploadFallbackHTTPClient(h *http.Client) {
+	cli.mediaUploadFallbackHTTP = h
 }
 
 // SetWebsocketHTTPClient sets the HTTP client used to establish the websocket connection for logged-in sessions.
